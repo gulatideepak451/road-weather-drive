@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   MapContainer,
   TileLayer,
@@ -12,16 +12,18 @@ import 'leaflet/dist/leaflet.css'
 function MapController({ route }) {
   const map = useMap()
 
-  if (route.length > 1) {
-    map.fitBounds(route, {
-      padding: [35, 35],
-    })
-  }
+  useEffect(() => {
+    if (route.length > 1) {
+      map.fitBounds(route, {
+        padding: [40, 40],
+      })
+    }
+  }, [route, map])
 
   return null
 }
 
-function getWeatherLabel(code) {
+function weatherLabel(code) {
   if (code === 0) return 'Clear'
   if ([1, 2, 3].includes(code)) return 'Cloudy'
   if ([45, 48].includes(code)) return 'Fog'
@@ -29,153 +31,338 @@ function getWeatherLabel(code) {
   if ([61, 63, 65, 66, 67, 80, 81, 82].includes(code)) return 'Rain'
   if ([71, 73, 75, 77, 85, 86].includes(code)) return 'Snow'
   if ([95, 96, 99].includes(code)) return 'Thunderstorm'
+
   return 'Unknown'
 }
 
-function getRisk(weather) {
-  if (!weather) {
+function weatherRisk(weather) {
+  if (weather.snowfall > 0) {
     return {
-      level: 'Unknown',
-      text: 'Weather unavailable',
-    }
-  }
-
-  const temp = weather.temperature
-  const precipitation = weather.precipitation
-  const snow = weather.snowfall
-  const code = weather.weatherCode
-  const wind = weather.windSpeed
-
-  if (snow > 0) {
-    return {
-      level: 'High',
+      level: 'HIGH',
       text: 'Snow / slippery road risk',
+      background: '#7f1d1d',
+      border: '#ef4444',
     }
   }
 
-  if (temp <= 1 && precipitation > 0) {
+  if (weather.temperature <= 1 && weather.precipitation > 0) {
     return {
-      level: 'High',
+      level: 'HIGH',
       text: 'Freezing / icy road risk',
+      background: '#7f1d1d',
+      border: '#ef4444',
     }
   }
 
-  if ([45, 48].includes(code)) {
+  if ([45, 48].includes(weather.weatherCode)) {
     return {
-      level: 'Caution',
-      text: 'Fog / low visibility',
+      level: 'CAUTION',
+      text: 'Fog / reduced visibility',
+      background: '#78350f',
+      border: '#f59e0b',
     }
   }
 
-  if (wind >= 50) {
+  if (weather.precipitation >= 2) {
     return {
-      level: 'Caution',
-      text: 'Strong wind conditions',
-    }
-  }
-
-  if (precipitation >= 2) {
-    return {
-      level: 'Caution',
+      level: 'CAUTION',
       text: 'Heavy rain / wet roads',
-    }
-  }
-
-  if (precipitation > 0) {
-    return {
-      level: 'Caution',
-      text: 'Wet road conditions',
+      background: '#78350f',
+      border: '#f59e0b',
     }
   }
 
   return {
-    level: 'Low',
+    level: 'LOW',
     text: 'Low weather risk',
+    background: '#14532d',
+    border: '#4ade80',
   }
 }
 
-function getRiskStyle(level) {
-  if (level === 'High') {
-    return {
-      background: '#7f1d1d',
-      border: '1px solid #ef4444',
-    }
-  }
+function formatPhotonAddress(feature) {
+  const p = feature.properties || {}
 
-  if (level === 'Caution') {
-    return {
-      background: '#713f12',
-      border: '1px solid #f59e0b',
-    }
-  }
+  const line1 = [
+    p.housenumber,
+    p.street || p.name,
+  ]
+    .filter(Boolean)
+    .join(' ')
+
+  const line2 = [
+    p.city || p.town || p.village || p.county,
+    p.state,
+  ]
+    .filter(Boolean)
+    .join(', ')
 
   return {
-    background: '#14532d',
-    border: '1px solid #22c55e',
+    title: line1 || p.name || 'Location',
+    subtitle: line2,
   }
+}
+
+function AddressInput({
+  label,
+  value,
+  setValue,
+  selectedLocation,
+  setSelectedLocation,
+}) {
+  const [suggestions, setSuggestions] = useState([])
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    if (selectedLocation && value === selectedLocation.label) {
+      setSuggestions([])
+      return
+    }
+
+    if (value.trim().length < 3) {
+      setSuggestions([])
+      return
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        setLoading(true)
+
+        const query = `${value}, Ontario, Canada`
+
+        const response = await fetch(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(
+            query
+          )}&limit=6&lang=en`
+        )
+
+        const data = await response.json()
+
+        setSuggestions(data.features || [])
+      } catch (error) {
+        console.error('Address autocomplete error:', error)
+        setSuggestions([])
+      } finally {
+        setLoading(false)
+      }
+    }, 450)
+
+    return () => clearTimeout(timer)
+  }, [value, selectedLocation])
+
+  function selectSuggestion(feature) {
+    const coordinates = feature.geometry.coordinates
+    const formatted = formatPhotonAddress(feature)
+
+    const label = [formatted.title, formatted.subtitle]
+      .filter(Boolean)
+      .join(', ')
+
+    setValue(label)
+
+    setSelectedLocation({
+      lat: coordinates[1],
+      lon: coordinates[0],
+      label,
+    })
+
+    setSuggestions([])
+  }
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        marginBottom: '18px',
+      }}
+    >
+      <label
+        style={{
+          display: 'block',
+          marginBottom: '7px',
+          fontSize: '17px',
+        }}
+      >
+        {label}
+      </label>
+
+      <input
+        value={value}
+        autoComplete="off"
+        onChange={(event) => {
+          setValue(event.target.value)
+          setSelectedLocation(null)
+        }}
+        placeholder={
+          label === 'Starting point'
+            ? 'Start typing an address...'
+            : 'Where are you going?'
+        }
+        style={{
+          boxSizing: 'border-box',
+          width: '100%',
+          padding: '13px',
+          borderRadius: '9px',
+          border: '1px solid #64748b',
+          fontSize: '16px',
+          background: 'white',
+          color: '#111827',
+        }}
+      />
+
+      {(suggestions.length > 0 || loading) && (
+        <div
+          style={{
+            position: 'absolute',
+            zIndex: 5000,
+            left: 0,
+            right: 0,
+            top: '100%',
+            background: 'white',
+            color: '#111827',
+            borderRadius: '0 0 10px 10px',
+            overflow: 'hidden',
+            border: '1px solid #cbd5e1',
+            boxShadow: '0 8px 20px rgba(0,0,0,.25)',
+          }}
+        >
+          {loading && suggestions.length === 0 && (
+            <div
+              style={{
+                padding: '13px',
+                color: '#64748b',
+              }}
+            >
+              Searching addresses...
+            </div>
+          )}
+
+          {suggestions.map((feature, index) => {
+            const address = formatPhotonAddress(feature)
+
+            return (
+              <button
+                type="button"
+                key={`${feature.properties?.osm_id || index}-${index}`}
+                onClick={() => selectSuggestion(feature)}
+                style={{
+                  display: 'flex',
+                  width: '100%',
+                  gap: '11px',
+                  textAlign: 'left',
+                  background: 'white',
+                  border: 'none',
+                  borderBottom: '1px solid #e2e8f0',
+                  padding: '12px',
+                  cursor: 'pointer',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '21px',
+                  }}
+                >
+                  📍
+                </div>
+
+                <div>
+                  <div
+                    style={{
+                      fontSize: '16px',
+                      color: '#111827',
+                    }}
+                  >
+                    {address.title}
+                  </div>
+
+                  <div
+                    style={{
+                      marginTop: '3px',
+                      color: '#64748b',
+                      fontSize: '14px',
+                    }}
+                  >
+                    {address.subtitle}
+                  </div>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function App() {
   const [start, setStart] = useState('')
   const [destination, setDestination] = useState('')
-  const [startLocation, setStartLocation] = useState(null)
-  const [destinationLocation, setDestinationLocation] = useState(null)
+
+  const [selectedStart, setSelectedStart] = useState(null)
+  const [selectedDestination, setSelectedDestination] = useState(null)
+
   const [route, setRoute] = useState([])
   const [routeWeather, setRouteWeather] = useState([])
-  const [message, setMessage] = useState(
-    'Enter a starting point and destination.'
-  )
+
   const [distance, setDistance] = useState(null)
   const [duration, setDuration] = useState(null)
 
+  const [message, setMessage] = useState(
+    'Enter a starting point and destination.'
+  )
+
   async function findLocation(place) {
     const response = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
-        place
-      )}`
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(
+        `${place}, Ontario, Canada`
+      )}&limit=1&lang=en`
     )
 
     const data = await response.json()
 
-    if (!data.length) {
+    if (!data.features?.length) {
       throw new Error(`Could not find ${place}`)
     }
 
+    const feature = data.features[0]
+    const [lon, lat] = feature.geometry.coordinates
+
     return {
-      lat: Number(data[0].lat),
-      lon: Number(data[0].lon),
-      name: data[0].display_name,
+      lat,
+      lon,
+      label: place,
     }
   }
 
   async function getRoute(startPoint, endPoint) {
-    const url =
+    const response = await fetch(
       `https://router.project-osrm.org/route/v1/driving/` +
-      `${startPoint.lon},${startPoint.lat};` +
-      `${endPoint.lon},${endPoint.lat}` +
-      `?overview=full&geometries=geojson`
+        `${startPoint.lon},${startPoint.lat};` +
+        `${endPoint.lon},${endPoint.lat}` +
+        `?overview=full&geometries=geojson`
+    )
 
-    const response = await fetch(url)
     const data = await response.json()
 
-    if (!data.routes || !data.routes.length) {
+    if (!data.routes?.length) {
       throw new Error('Driving route could not be calculated.')
     }
 
     const selectedRoute = data.routes[0]
 
     return {
-      coordinates: selectedRoute.geometry.coordinates.map((point) => [
-        point[1],
-        point[0],
-      ]),
+      coordinates: selectedRoute.geometry.coordinates.map(
+        ([lon, lat]) => [lat, lon]
+      ),
       distanceKm: selectedRoute.distance / 1000,
       durationMinutes: selectedRoute.duration / 60,
     }
   }
 
   function chooseWeatherPoints(routeCoordinates) {
-    if (routeCoordinates.length < 5) return routeCoordinates
+    if (routeCoordinates.length <= 5) {
+      return routeCoordinates
+    }
 
     const indexes = [
       0,
@@ -189,24 +376,24 @@ function App() {
   }
 
   async function getWeather(lat, lon) {
-    const url =
+    const response = await fetch(
       `https://api.open-meteo.com/v1/forecast` +
-      `?latitude=${lat}` +
-      `&longitude=${lon}` +
-      `&current=temperature_2m,precipitation,rain,snowfall,weather_code,wind_speed_10m` +
-      `&timezone=auto`
+        `?latitude=${lat}` +
+        `&longitude=${lon}` +
+        `&current=temperature_2m,precipitation,rain,snowfall,weather_code,wind_speed_10m` +
+        `&timezone=auto`
+    )
 
-    const response = await fetch(url)
     const data = await response.json()
 
     if (!data.current) {
-      throw new Error('Weather data could not be loaded.')
+      throw new Error('Weather information could not be loaded.')
     }
 
     return {
       temperature: data.current.temperature_2m,
       precipitation: data.current.precipitation,
-      rain: data.current.rain,
+      rainfall: data.current.rain,
       snowfall: data.current.snowfall,
       weatherCode: data.current.weather_code,
       windSpeed: data.current.wind_speed_10m,
@@ -216,18 +403,20 @@ function App() {
   async function getAreaName(lat, lon) {
     try {
       const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10`
+        `https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&limit=1&lang=en`
       )
 
       const data = await response.json()
-      const address = data.address || {}
+
+      const p = data.features?.[0]?.properties
 
       return (
-        address.city ||
-        address.town ||
-        address.village ||
-        address.municipality ||
-        address.county ||
+        p?.city ||
+        p?.town ||
+        p?.village ||
+        p?.district ||
+        p?.county ||
+        p?.name ||
         'Route area'
       )
     } catch {
@@ -235,30 +424,36 @@ function App() {
     }
   }
 
-  async function getRouteWeather(routeCoordinates) {
+  async function loadRouteWeather(routeCoordinates) {
     const points = chooseWeatherPoints(routeCoordinates)
 
-    return Promise.all(
-      points.map(async (point, index) => {
-        const [weather, areaName] = await Promise.all([
-          getWeather(point[0], point[1]),
-          getAreaName(point[0], point[1]),
-        ])
+    const results = []
 
-        return {
-          id: index,
-          lat: point[0],
-          lon: point[1],
-          weather,
-          areaName,
-        }
+    for (let index = 0; index < points.length; index++) {
+      const [lat, lon] = points[index]
+
+      const [weather, areaName] = await Promise.all([
+        getWeather(lat, lon),
+        getAreaName(lat, lon),
+      ])
+
+      results.push({
+        id: index,
+        lat,
+        lon,
+        areaName,
+        weather,
       })
-    )
+    }
+
+    return results
   }
 
   async function checkRoute() {
     if (!start.trim() || !destination.trim()) {
-      setMessage('Please enter both a starting point and destination.')
+      setMessage(
+        'Please enter both a starting point and destination.'
+      )
       return
     }
 
@@ -266,28 +461,31 @@ function App() {
     setRouteWeather([])
 
     try {
-      const startResult = await findLocation(start)
-      const destinationResult = await findLocation(destination)
+      const startPoint =
+        selectedStart || (await findLocation(start))
 
-      setStartLocation(startResult)
-      setDestinationLocation(destinationResult)
+      const endPoint =
+        selectedDestination ||
+        (await findLocation(destination))
 
       const routeResult = await getRoute(
-        startResult,
-        destinationResult
+        startPoint,
+        endPoint
       )
 
       setRoute(routeResult.coordinates)
       setDistance(routeResult.distanceKm)
       setDuration(routeResult.durationMinutes)
 
-      const weatherResults = await getRouteWeather(
+      const weatherResults = await loadRouteWeather(
         routeResult.coordinates
       )
 
       setRouteWeather(weatherResults)
 
-      setMessage(`Route ready: ${start} → ${destination}`)
+      setMessage(
+        `Route ready: ${start} → ${destination}`
+      )
     } catch (error) {
       setMessage(error.message)
     }
@@ -299,12 +497,12 @@ function App() {
         minHeight: '100vh',
         background: '#0f172a',
         color: 'white',
-        fontFamily: 'Arial, sans-serif',
       }}
     >
       <header
         style={{
-          padding: '16px',
+          padding: '17px',
+          textAlign: 'center',
           background: '#111827',
           borderBottom: '1px solid #334155',
         }}
@@ -312,7 +510,7 @@ function App() {
         <h1
           style={{
             margin: 0,
-            fontSize: '24px',
+            fontSize: '25px',
           }}
         >
           🚗 Road Weather Drive
@@ -322,7 +520,6 @@ function App() {
           style={{
             margin: '5px 0 0',
             color: '#cbd5e1',
-            fontSize: '14px',
           }}
         >
           Navigation + live road weather awareness
@@ -331,70 +528,54 @@ function App() {
 
       <div
         style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          minHeight: 'calc(100vh - 80px)',
+          display: 'grid',
+          gridTemplateColumns:
+            'minmax(300px, 350px) minmax(0, 1fr)',
+          minHeight: 'calc(100vh - 84px)',
         }}
+        className="road-layout"
       >
         <aside
           style={{
-            flex: '1 1 330px',
-            maxWidth: '430px',
-            minWidth: '280px',
-            padding: '16px',
+            padding: '20px',
             background: '#1e293b',
-            boxSizing: 'border-box',
           }}
         >
-          <h2 style={{ marginTop: 0 }}>Plan your drive</h2>
-
-          <label>Starting point</label>
-
-          <input
-            value={start}
-            onChange={(event) => setStart(event.target.value)}
-            placeholder="Brantford, Ontario"
+          <h2
             style={{
-              boxSizing: 'border-box',
-              width: '100%',
-              padding: '14px',
-              marginTop: '6px',
-              marginBottom: '14px',
-              borderRadius: '10px',
-              border: 'none',
-              fontSize: '16px',
+              textAlign: 'center',
+              marginTop: 0,
             }}
+          >
+            Plan your drive
+          </h2>
+
+          <AddressInput
+            label="Starting point"
+            value={start}
+            setValue={setStart}
+            selectedLocation={selectedStart}
+            setSelectedLocation={setSelectedStart}
           />
 
-          <label>Destination</label>
-
-          <input
+          <AddressInput
+            label="Destination"
             value={destination}
-            onChange={(event) =>
-              setDestination(event.target.value)
-            }
-            placeholder="Belleville, Ontario"
-            style={{
-              boxSizing: 'border-box',
-              width: '100%',
-              padding: '14px',
-              marginTop: '6px',
-              marginBottom: '14px',
-              borderRadius: '10px',
-              border: 'none',
-              fontSize: '16px',
-            }}
+            setValue={setDestination}
+            selectedLocation={selectedDestination}
+            setSelectedLocation={setSelectedDestination}
           />
 
           <button
+            type="button"
             onClick={checkRoute}
             style={{
               width: '100%',
-              padding: '15px',
+              padding: '14px',
+              borderRadius: '9px',
               border: 'none',
-              borderRadius: '10px',
-              fontSize: '16px',
               fontWeight: 'bold',
+              fontSize: '16px',
               cursor: 'pointer',
             }}
           >
@@ -404,121 +585,135 @@ function App() {
           <div
             style={{
               marginTop: '18px',
-              padding: '14px',
+              padding: '15px',
               borderRadius: '12px',
               background: '#334155',
+              textAlign: 'center',
             }}
           >
             <strong>Route status</strong>
 
-            <p style={{ color: '#cbd5e1' }}>
+            <p
+              style={{
+                color: '#e2e8f0',
+              }}
+            >
               {message}
             </p>
 
-            {distance && (
+            {distance !== null && (
               <>
-                <p>
-                  🛣️ <strong>{distance.toFixed(1)} km</strong>
-                </p>
+                <div>
+                  🛣️ Distance:{' '}
+                  <strong>
+                    {distance.toFixed(1)} km
+                  </strong>
+                </div>
 
-                <p>
-                  ⏱️{' '}
+                <div
+                  style={{
+                    marginTop: '6px',
+                  }}
+                >
+                  ⏱️ Estimated drive:{' '}
                   <strong>
                     {Math.round(duration)} minutes
                   </strong>
-                </p>
+                </div>
               </>
             )}
           </div>
 
-          <div
+          <h2
             style={{
-              marginTop: '14px',
+              textAlign: 'center',
+              marginTop: '22px',
             }}
           >
-            <h3>🌨️ Weather along route</h3>
+            🌨️ Weather along route
+          </h2>
 
-            {routeWeather.length === 0 && (
-              <p style={{ color: '#cbd5e1' }}>
-                Weather conditions will appear here.
-              </p>
-            )}
+          {routeWeather.length === 0 && (
+            <p
+              style={{
+                textAlign: 'center',
+                color: '#cbd5e1',
+              }}
+            >
+              Weather conditions will appear here.
+            </p>
+          )}
 
-            {routeWeather.map((item) => {
-              const risk = getRisk(item.weather)
-              const riskStyle = getRiskStyle(risk.level)
+          {routeWeather.map((item) => {
+            const risk = weatherRisk(item.weather)
 
-              return (
-                <div
-                  key={item.id}
+            return (
+              <div
+                key={item.id}
+                style={{
+                  padding: '16px',
+                  marginBottom: '14px',
+                  borderRadius: '12px',
+                  background: '#334155',
+                  borderLeft: `5px solid ${risk.border}`,
+                }}
+              >
+                <h3
                   style={{
-                    marginBottom: '12px',
-                    padding: '14px',
-                    borderRadius: '12px',
-                    background: '#334155',
+                    marginTop: 0,
+                    textAlign: 'center',
                   }}
                 >
-                  <strong
-                    style={{
-                      fontSize: '17px',
-                    }}
-                  >
-                    📍 {item.areaName} area
-                  </strong>
+                  📍 {item.areaName} area
+                </h3>
 
-                  <p style={{ margin: '8px 0 4px' }}>
-                    🌡️ {item.weather.temperature}°C
-                  </p>
+                <p>🌡️ {item.weather.temperature}°C</p>
 
-                  <p style={{ margin: '4px 0' }}>
-                    ☁️{' '}
-                    {getWeatherLabel(
-                      item.weather.weatherCode
-                    )}
-                  </p>
+                <p>
+                  ☁️{' '}
+                  {weatherLabel(
+                    item.weather.weatherCode
+                  )}
+                </p>
 
-                  <p style={{ margin: '4px 0' }}>
-                    🌧️ {item.weather.precipitation} mm
-                  </p>
+                <p>
+                  🌧️ Precipitation:{' '}
+                  {item.weather.precipitation} mm
+                </p>
 
-                  <p style={{ margin: '4px 0' }}>
-                    ❄️ {item.weather.snowfall} cm
-                  </p>
+                <p>
+                  ❄️ Snow: {item.weather.snowfall} cm
+                </p>
 
-                  <p style={{ margin: '4px 0' }}>
-                    💨 {item.weather.windSpeed} km/h
-                  </p>
+                <p>
+                  💨 Wind: {item.weather.windSpeed} km/h
+                </p>
 
-                  <div
-                    style={{
-                      marginTop: '10px',
-                      padding: '10px',
-                      borderRadius: '9px',
-                      fontWeight: 'bold',
-                      ...riskStyle,
-                    }}
-                  >
-                    ⚠️ {risk.level}: {risk.text}
-                  </div>
+                <div
+                  style={{
+                    marginTop: '12px',
+                    padding: '10px',
+                    textAlign: 'center',
+                    borderRadius: '8px',
+                    background: risk.background,
+                    border: `2px solid ${risk.border}`,
+                    fontWeight: 'bold',
+                  }}
+                >
+                  ⚠️ {risk.level}: {risk.text}
                 </div>
-              )
-            })}
-          </div>
+              </div>
+            )
+          })}
         </aside>
 
-        <main
-          style={{
-            flex: '2 1 500px',
-            minWidth: '300px',
-            height: '70vh',
-            minHeight: '500px',
-          }}
-        >
+        <main>
           <MapContainer
             center={[43.2557, -79.8711]}
             zoom={8}
             style={{
               height: '100%',
+              minHeight: '700px',
               width: '100%',
             }}
           >
@@ -529,69 +724,50 @@ function App() {
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
 
-            {startLocation && (
-              <Marker
-                position={[
-                  startLocation.lat,
-                  startLocation.lon,
-                ]}
-              >
-                <Popup>
-                  <strong>Starting point</strong>
-                  <br />
-                  {startLocation.name}
-                </Popup>
-              </Marker>
-            )}
-
-            {destinationLocation && (
-              <Marker
-                position={[
-                  destinationLocation.lat,
-                  destinationLocation.lon,
-                ]}
-              >
-                <Popup>
-                  <strong>Destination</strong>
-                  <br />
-                  {destinationLocation.name}
-                </Popup>
-              </Marker>
-            )}
-
             {route.length > 0 && (
-              <Polyline positions={route} weight={6} />
+              <Polyline
+                positions={route}
+                weight={6}
+              />
             )}
 
-            {routeWeather.map((item) => {
-              const risk = getRisk(item.weather)
+            {routeWeather.map((item) => (
+              <Marker
+                key={`marker-${item.id}`}
+                position={[item.lat, item.lon]}
+              >
+                <Popup>
+                  <strong>
+                    {item.areaName} area
+                  </strong>
 
-              return (
-                <Marker
-                  key={`weather-${item.id}`}
-                  position={[item.lat, item.lon]}
-                >
-                  <Popup>
-                    <strong>
-                      📍 {item.areaName} area
-                    </strong>
-                    <br />
-                    {getWeatherLabel(
-                      item.weather.weatherCode
-                    )}
-                    <br />
-                    Temperature: {item.weather.temperature}°C
-                    <br />
-                    Wind: {item.weather.windSpeed} km/h
-                    <br />
-                    Risk: {risk.text}
-                  </Popup>
-                </Marker>
-              )
-            })}
+                  <br />
+
+                  {item.weather.temperature}°C
+
+                  <br />
+
+                  {weatherLabel(
+                    item.weather.weatherCode
+                  )}
+
+                  <br />
+
+                  {weatherRisk(item.weather).text}
+                </Popup>
+              </Marker>
+            ))}
           </MapContainer>
         </main>
       </div>
+
+      <style>{`
+        @media (max-width: 700px) {
+          .road-layout {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
     </div>
   )
 }

@@ -186,10 +186,11 @@ const [start, setStart] = useState('')
   }
 
   try {
+    console.log('Searching Geoapify for:', cleanText)
     const response = await fetch(
       `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(
         cleanText
-      )}&filter=countrycode:ca&limit=6&format=json&apiKey=${apiKey}`
+      )}&filter=countrycode:ca,us&limit=6&format=json&apiKey=${apiKey}`
     )
 
     if (!response.ok) {
@@ -198,7 +199,7 @@ const [start, setStart] = useState('')
     }
 
     const data = await response.json()
-
+console.log('Geoapify results =', data.results)
     return (data.results || []).map((item) => ({
       name: item.formatted,
       lat: Number(item.lat),
@@ -285,12 +286,13 @@ async function reverseGeocode(lat, lon) {
     const selectedRoute = data.routes[0]
 
     return {
-      coordinates: selectedRoute.geometry.coordinates.map(
-        ([lon, lat]) => [lat, lon]
-      ),
-      distanceKm: selectedRoute.distance / 1000,
-      durationMinutes: selectedRoute.duration / 60,
-    }
+  coordinates: selectedRoute.geometry.coordinates.map(
+    ([lon, lat]) => [lat, lon]
+  ),
+  distanceKm: selectedRoute.distance / 1000,
+  durationMinutes: selectedRoute.duration / 60,
+  steps: selectedRoute.legs?.flatMap((leg) => leg.steps || []) || [],
+}
   }
 
   function chooseWeatherPoints(coordinates) {
@@ -368,15 +370,16 @@ async function reverseGeocode(lat, lon) {
     try {
       console.log('selectedStart =', selectedStart)
 console.log('selectedDestination =', selectedDestination)
-     const startPoint = {
-  lat: selectedStart[0],
-  lon: selectedStart[1],
-}
+     const startPoint = Array.isArray(selectedStart)
+  ? { lat: Number(selectedStart[0]), lon: Number(selectedStart[1]) }
+  : { lat: Number(selectedStart.lat), lon: Number(selectedStart.lon) }
 
-const endPoint = {
-  lat: selectedDestination.lat,
-  lon: selectedDestination.lon,
-}
+const endPoint = Array.isArray(selectedDestination)
+  ? { lat: Number(selectedDestination[0]), lon: Number(selectedDestination[1]) }
+  : {
+      lat: Number(selectedDestination.lat),
+      lon: Number(selectedDestination.lon),
+    }
 
 setStartLocation(startPoint)
 setDestinationLocation(endPoint)

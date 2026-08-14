@@ -182,3 +182,42 @@
     border-right-color: var(--border);
   }
 }
+@media (max-width: 768px) {
+  .app-layout,
+  .main-layout,
+  .content,
+  .planner-map-layout {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+  }
+
+  .sidebar,
+  .planner,
+  .controls-panel,
+  .left-panel {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .map-container,
+  .map-section,
+  .map-wrapper,
+  .leaflet-container {
+    width: 100% !important;
+    min-width: 100% !important;
+  }
+
+  .leaflet-container {
+    height: 55vh !important;
+    min-height: 420px;
+  }
+
+  header {
+    width: 100% !important;
+  }
+
+  h1 {
+    font-size: 34px !important;
+  }
+}

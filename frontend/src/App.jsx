@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   MapContainer,
   TileLayer,
@@ -9,13 +9,27 @@ import {
   useMap,
 } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
-
+import L from 'leaflet'
+const carIcon = L.divIcon({
+  className: '',
+  html: `
+    <div style="
+      font-size: 30px;
+      transform: translate(-50%, -50%);
+      filter: drop-shadow(0 2px 3px rgba(0,0,0,0.5));
+    ">
+      🚗
+    </div>
+  `,
+  iconSize: [30, 30],
+  iconAnchor: [15, 15],
+})
 function MapController({ route, drivingMode, currentPosition }) {
   const map = useMap()
 
   useEffect(() => {
     if (drivingMode && currentPosition) {
-      map.setView(currentPosition, 16)
+      map.setView(currentPosition, 18)
     } else if (route.length > 1) {
       map.fitBounds(route, { padding: [40, 40] })
     }
@@ -59,10 +73,83 @@ function getRisk(weather) {
   }
 
   return { level: 'LOW', text: 'Low weather risk' }
+}function calculateDistanceKm(lat1, lon1, lat2, lon2) {
+  const R = 6371
+  const toRad = (value) => (value * Math.PI) / 180
+
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2)
+
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+
+  return R * c
+}
+function findWeatherAlertAhead(routeWeather) {
+  if (!routeWeather || routeWeather.length === 0) {
+    return null
+  }
+
+  const dangerousWeather = routeWeather.find((item) => {
+    const risk = getRisk(item.weather)
+
+    return risk.level === 'HIGH' || risk.level === 'CAUTION'
+  })
+
+  if (!dangerousWeather) {
+    return null
+  }
+
+  return {
+    locationName: dangerousWeather.locationName,
+lat: dangerousWeather.lat,
+lon: dangerousWeather.lon,
+    risk: getRisk(dangerousWeather.weather),
+    weather: dangerousWeather.weather
+  }
 }
 
 function App() {
-  const [start, setStart] = useState('')
+  const gpsWatchRef = useRef(null)
+const mapRef = useRef(null) 
+  const [currentLocation, setCurrentLocation] = useState(null)
+  const [isNavigating, setIsNavigating] = useState(false)
+const [weatherAlertAhead, setWeatherAlertAhead] = useState(null)
+  const startLiveGPS = () => {
+  if (!navigator.geolocation) {
+    alert("GPS is not supported on this device.")
+    return
+  }
+
+  setIsNavigating(true)
+
+  gpsWatchRef.current = navigator.geolocation.watchPosition(
+    (position) => {
+      setCurrentLocation({
+        lat: position.coords.latitude,
+        lon: position.coords.longitude,
+        heading: position.coords.heading,
+        speed: position.coords.speed,
+      })
+    },
+    (error) => {
+      console.error("GPS error:", error)
+      alert("Unable to get your location. Please allow location access.")
+    },
+    {
+      enableHighAccuracy: true,
+      maximumAge: 0,
+      timeout: 10000,
+    }
+  )
+}
+const [start, setStart] = useState('')
   const [destination, setDestination] = useState('')
 
   const [startSuggestions, setStartSuggestions] = useState([])
@@ -100,16 +187,13 @@ function App() {
 
   try {
     const response = await fetch(
-      `https://api.geoapify.com/v1/geocode/autocomplete` +
-        `?text=${encodeURIComponent(cleanText)}` +
-        `&filter=countrycode:ca` +
-        `&limit=6` +
-        `&format=json` +
-        `&apiKey=${apiKey}`
+      `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(
+        cleanText
+      )}&filter=countrycode:ca&limit=6&format=json&apiKey=${apiKey}`
     )
 
     if (!response.ok) {
-      console.error('Geoapify error:', response.status)
+      console.error('Geoapify search failed:', response.status)
       return []
     }
 
@@ -121,11 +205,37 @@ function App() {
       lon: Number(item.lon),
     }))
   } catch (error) {
-    console.error('Address search failed:', error)
+    console.error('Address search error:', error)
     return []
   }
-}
+}  
+async function reverseGeocode(lat, lon) {
+  const apiKey = import.meta.env.VITE_GEOAPIFY_API_KEY
 
+  if (!apiKey) {
+    console.error('Geoapify API key is missing')
+    return `${lat}, ${lon}`
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lon}&format=json&apiKey=${apiKey}`
+    )
+
+    if (!response.ok) {
+      console.error('Reverse geocoding failed:', response.status)
+      return `${lat}, ${lon}`
+    }
+
+    const data = await response.json()
+    const result = data.results?.[0]
+
+    return result?.formatted || `${lat}, ${lon}`
+  } catch (error) {
+    console.error('Reverse geocoding error:', error)
+    return `${lat}, ${lon}`
+  }
+}
   useEffect(() => {
     if (selectedStart || start.trim().length < 3) {
       if (start.trim().length < 3) setStartSuggestions([])
@@ -156,28 +266,7 @@ function App() {
     return () => clearTimeout(timer)
   }, [destination, selectedDestination])
 
-  async function reverseGeocode(lat, lon) {
-    try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}`
-      )
-
-      const data = await response.json()
-      const address = data.address || {}
-
-      return (
-        address.city ||
-        address.town ||
-        address.village ||
-        address.municipality ||
-        address.county ||
-        address.suburb ||
-        'Route area'
-      )
-    } catch {
-      return 'Route area'
-    }
-  }
+  
 
   async function getRoute(startPoint, endPoint) {
     const response = await fetch(
@@ -267,7 +356,7 @@ function App() {
       setMessage('Please select your starting point from the suggestions.')
       return
     }
-
+  
     if (!selectedDestination) {
       setMessage('Please select your destination from the suggestions.')
       return
@@ -277,13 +366,25 @@ function App() {
     setRouteWeather([])
 
     try {
-      setStartLocation(selectedStart)
-      setDestinationLocation(selectedDestination)
+      console.log('selectedStart =', selectedStart)
+console.log('selectedDestination =', selectedDestination)
+     const startPoint = {
+  lat: selectedStart[0],
+  lon: selectedStart[1],
+}
 
-      const routeResult = await getRoute(
-        selectedStart,
-        selectedDestination
-      )
+const endPoint = {
+  lat: selectedDestination.lat,
+  lon: selectedDestination.lon,
+}
+
+setStartLocation(startPoint)
+setDestinationLocation(endPoint)
+
+const routeResult = await getRoute(
+  startPoint,
+  endPoint
+)
 
       setRoute(routeResult.coordinates)
       setDistance(routeResult.distanceKm)
@@ -294,18 +395,27 @@ function App() {
       )
 
       setRouteWeather(weatherResults)
+const alertAhead = findWeatherAlertAhead(weatherResults)
+setWeatherAlertAhead(alertAhead)
 
       setMessage(`Route ready: ${start} → ${destination}`)
     } catch (error) {
       setMessage(error.message)
     }
-  }
+  }const currentPosition = route.length ? route[0] : null
 
-  const currentPosition = route.length ? route[0] : null
+ 
 
-  const firstWeatherAlert = routeWeather.find(
-    (item) => getRisk(item.weather).level !== 'LOW'
-  )
+  const firstWeatherAlert = weatherAlertAhead
+const weatherAlertDistanceKm =
+  firstWeatherAlert && currentLocation
+    ? calculateDistanceKm(
+        currentLocation.lat,
+        currentLocation.lon,
+        firstWeatherAlert.lat,
+        firstWeatherAlert.lon
+      )
+    : null
 
   if (drivingMode && currentPosition) {
     return (
@@ -318,14 +428,23 @@ function App() {
         }}
       >
         <MapContainer
-          center={currentPosition}
+ref={mapRef}
+          center={
+  currentLocation
+    ? [currentLocation.lat, currentLocation.lon]
+    : currentPosition
+}
           zoom={16}
           style={{ height: '100%', width: '100%' }}
         >
           <MapController
             route={route}
             drivingMode={true}
-            currentPosition={currentPosition}
+            currentPosition={
+  currentLocation
+    ? [currentLocation.lat, currentLocation.lon]
+    : currentPosition
+}
           />
 
           <TileLayer
@@ -334,14 +453,16 @@ function App() {
           />
 
           <Polyline positions={route} weight={8} />
-
-          <CircleMarker
-            center={currentPosition}
-            radius={10}
-            pathOptions={{ fillOpacity: 1 }}
-          >
-            <Popup>Starting position</Popup>
-          </CircleMarker>
+<Marker
+  position={
+    currentLocation
+      ? [currentLocation.lat, currentLocation.lon]
+      : currentPosition
+  }
+  icon={carIcon}
+>
+  <Popup>Your current position</Popup>
+</Marker>
 
           {routeWeather.map((item) => (
             <Marker
@@ -353,9 +474,17 @@ function App() {
                 <br />
                 {item.weather.temperature}°C
                 <br />
-                {getWeatherLabel(item.weather.weatherCode)}
+                {getWeatherLabel(item.weather.weatherCode)}<br />
+{getRisk(item.weather).text}
                 <br />
-                {getRisk(item.weather).text}
+<strong>
+  {getRisk(item.weather).level === 'HIGH'
+    ? '🚨 HIGH RISK'
+    : getRisk(item.weather).level === 'CAUTION'
+    ? '⚠️ CAUTION'
+    : '✅ LOW RISK'}
+</strong>
+                
               </Popup>
             </Marker>
           ))}
@@ -400,7 +529,13 @@ function App() {
             ⚠️ Weather ahead near{' '}
             <strong>{firstWeatherAlert.locationName}</strong>
             {' — '}
-            {getRisk(firstWeatherAlert.weather).text}
+            {firstWeatherAlert.risk.text}
+{weatherAlertDistanceKm !== null && (
+  <>
+    {' — '}
+    {Math.round(weatherAlertDistanceKm)} km away
+  </>
+)}
           </div>
         )}
 
@@ -430,7 +565,21 @@ function App() {
             <strong>{distance?.toFixed(0)} km</strong>
             <div>Distance</div>
           </div>
+<button
+  onClick={() => {
+    if (mapRef.current) {
+      const location = currentLocation
+        ? [currentLocation.lat, currentLocation.lon]
+        : currentPosition
 
+      if (location) {
+        mapRef.current.setView(location, 18)
+      }
+    }
+  }}
+>
+  📍 RE-CENTER
+</button>
           <button onClick={() => setDrivingMode(false)}>
             EXIT
           </button>
@@ -461,7 +610,7 @@ function App() {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(340px,390px) 1fr',
+          gridTemplateColumns: window.innerWidth <= 768 ? '1fr' : 'minmax(340px,390px) 1fr',
         }}
       >
         <aside
@@ -473,7 +622,66 @@ function App() {
           <h2>Plan your drive</h2>
 
           <label>Starting point</label>
+<button
+  type="button"
+  onClick={() => {
+    if (!navigator.geolocation) {
+      alert("Current location is not supported on this device.")
+      return
+    }
 
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+  const lat = position.coords.latitude
+  const lon = position.coords.longitude
+
+  const address = await reverseGeocode(lat, lon)
+
+  setStart(address)
+  setSelectedStart([lat, lon])
+  setStartSuggestions([])
+},
+      () => {
+        alert("Unable to get your current location. Please allow location access.")
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      }
+    )
+  }}
+  style={{
+    width: '100%',
+    marginTop: 8,
+    marginBottom: 8,
+    padding: 12,
+    borderRadius: 8,
+    cursor: 'pointer',
+    fontWeight: 'bold',
+  }}
+>
+  📍 USE MY CURRENT LOCATION
+</button>
+<div
+  style={{
+    textAlign: 'center',
+    margin: '4px 0 8px',
+    fontWeight: 'bold',
+    opacity: 0.8,
+  }}
+>
+  OR
+</div>
+
+<div
+  style={{
+    marginBottom: 6,
+    fontWeight: 'bold',
+  }}
+>
+  🔎 CHOOSE ANOTHER STARTING LOCATION
+</div>
           <div style={{ position: 'relative' }}>
             <input
               value={start}
@@ -586,7 +794,10 @@ function App() {
 
           {route.length > 0 && (
             <button
-              onClick={() => setDrivingMode(true)}
+              onClick={() => {
+  setDrivingMode(true)
+  startLiveGPS()
+}}
               style={{
                 width: '100%',
                 marginTop: 10,
